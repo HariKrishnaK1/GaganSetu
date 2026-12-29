@@ -368,3 +368,19 @@
   :root *, :root *::before, :root *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 
+/* Compact flight deck: calmer surfaces and a clearer hierarchy. */
+:root .sidebar-inner { padding: 18px 14px 26px; }
+:root .sidebar-box { border: 1px solid var(--line) !important; border-radius: 10px; box-shadow: none; padding: 10px 11px; margin-top: 10px; }
+:root .nav-item { min-height: 40px; }
+:root .sidebar select { min-height: 38px; }
+:root :is(.gis-heading-card, .gis-metrics-bar, .gis-overlay-toolbar, .altitude-panel, .gis-overlay-fleet-strip) { border-radius: 10px; box-shadow: 0 8px 24px rgba(15, 23, 42, .10), 0 1px 3px rgba(15, 23, 42, .06) !important; }
+:root .gis-heading-card { padding: 9px 12px; }
+:root .gis-heading-info h1 { font-size: 17px; line-height: 1.2; }
+:root .gis-heading-info .overline { font-size: 11px; letter-spacing: 1px; }
+:root .gis-metrics-bar { padding: 10px 12px; gap: 8px 6px; }
+:root .metric > div { font-size: 19px; line-height: 1.2; }
+:root .gis-overlay-toolbar { padding: 8px 10px; gap: 8px; }
+:root .altitude-body { padding: 10px 12px; }
+@media (min-width: 900px) { :root .gis-workspace { gap: 8px; padding: 12px; } :root :is(.gis-overlay-top-left, .gis-overlay-toolbar, .gis-overlay-altitude, .gis-overlay-bottom-left, .gis-overlay-fleet-strip) { max-width: 460px; } }
+@media (pointer: coarse) { :root :is(.nav-item, .sidebar select) { min-height: 44px; } }
+@media (max-width: 420px) { :root .gis-metrics-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
