@@ -1,7 +1,7 @@
 {
   "name": "gagansetu",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,6 +10,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test": "vitest run --config vitest.config.ts",
+    "experiment": "tsx backend/src/model/runExperiments.ts",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -27,7 +27,9 @@ GaganSetu/
 │       │   └── MissionRun.ts      # Mongoose schema for persistent simulation runs
 │       └── model/
 │           ├── network.ts         # Pads, corridors, geometry and aerodynamic vectors
-│           └── simulator.ts       # Simulation state, energy, PNR, fleet & anti-herding
+│           ├── simulator.ts       # Simulation state, energy, PNR, fleet & deadline policy
+│           ├── deadlinePolicy.ts  # Observable deadline/ETA/status decisions
+│           └── experiments.ts     # Fixed-seed baseline matrix and metrics
 ├── .env.example                   # Environment variable template
 ├── .env                           # Local credentials (ignored by Git)
 ├── package.json                  # Shared dependencies and commands
@@ -66,6 +68,7 @@ npm run dev      # Starts Vite client on http://localhost:5173
 npm run build     # Type-check and generate production build in dist/
 npm run preview   # Serve the production build locally
 npm run lint      # Check code quality via oxlint
+npm test          # Run simulation, archive, deadline, and experiment tests
 ```
 
 ## Where to make changes
@@ -76,6 +79,7 @@ npm run lint      # Check code quality via oxlint
 - Browser automation: `frontend/src/integrations/webmcp.ts`
 - Network data and route geometry: `backend/src/model/network.ts`
 - Simulation rules and calculations: `backend/src/model/simulator.ts`
+- Deadline policy and experiments: `backend/src/model/deadlinePolicy.ts`, `backend/src/model/experiments.ts`
 
 The review in `docs/PROJECT_REVIEW.md` predates this reorganization and some subsequent features. Its old `src/` paths and findings describe that historical snapshot. Reference images are retained for documentation and are not runtime assets.
 

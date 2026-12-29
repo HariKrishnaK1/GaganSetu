@@ -3,11 +3,12 @@ import { flushSync } from 'react-dom'
 import { Navigation, Play, Pause, RotateCcw, Download, ArrowRight, Route, Radio, Battery, CircleCheck, TriangleAlert, SlidersHorizontal, Map as MapIcon, Network, FlaskConical, X, ChevronRight, Activity, CircleHelp, PanelLeftClose, PanelLeftOpen, Sun, Moon, Wind, Mountain, Users, Cloud, Database, Trash2 } from 'lucide-react'
 import MissionMap from './components/MissionMap'
 import { registerMissionTools } from './integrations/webmcp'
-import { fetchHealth, saveMissionToCloud, fetchCloudRuns, deleteCloudRun } from './integrations/api'
+import { fetchHealth, saveMissionToCloud, fetchCloudRuns, deleteCloudRun, setArchiveToken } from './integrations/api'
 import type { CloudDbStatus, SavedCloudRun } from './integrations/api'
 import { PADS, padById, shortestRoute } from '@backend/model/network'
 import { DEFAULT_CONFIG, createSimulation, startSimulation, advanceSimulation, changePadStatus, alternatives, formatTime, runToCompletion, hasActiveFlights } from '@backend/model/simulator'
 import type { Config, SimState } from '@backend/model/simulator'
+import { MAX_RUN_FILE_BYTES, readRunConfig } from '@backend/model/runFile'
 import './styles/App.css'
 import './styles/Theme.css'
 
@@ -38,9 +39,16 @@ export default function App(){
   const [cloudDb,setCloudDb]=useState<CloudDbStatus | null>(null)
   const [cloudRuns,setCloudRuns]=useState<SavedCloudRun[]>([])
   const [cloudLoading,setCloudLoading]=useState(false)
+  const [archiveCredential,setArchiveCredential]=useState('')
+  const [archiveError,setArchiveError]=useState('')
+  const [controlError,setControlError]=useState('')
   const [savingCloud,setSavingCloud]=useState(false)
+  const [deletingCloudId,setDeletingCloudId]=useState('')
   const [resultsSubTab,setResultsSubTab]=useState<'scenarios'|'atlas'>('scenarios')
   const stateRef=useRef(state)
+  const importInput=useRef<HTMLInputElement>(null)
+  const sidebarRef=useRef<HTMLElement>(null)
+  const sidebarToggle=useRef<HTMLButtonElement>(null)
   useLayoutEffect(()=>{stateRef.current=state},[state])
   const active=hasActiveFlights(state)
   const running=playbackRequested&&active
@@ -95,9 +103,11 @@ export default function App(){
     })
   }
   const loadCloudRuns=()=>{
+    setArchiveError('')
     setCloudLoading(true)
     void fetchCloudRuns().then(res=>{
-      if(res.ok)setCloudRuns(res.runs)
+      setCloudRuns(res.ok ? res.runs : [])
+      setArchiveError(res.ok ? '' : res.error || 'Could not load archived runs.')
       if(res.dbStatus)setCloudDb(res.dbStatus)
       setCloudLoading(false)
     })
@@ -108,15 +118,6 @@ export default function App(){
     const timer=window.setInterval(refreshCloudStatus,12000)
     return ()=>window.clearInterval(timer)
   },[])
-
-  useEffect(()=>{
-    if(tab==='results'&&resultsSubTab==='atlas'){
-      void fetchCloudRuns().then(res=>{
-        if(res.ok)setCloudRuns(res.runs)
-        if(res.dbStatus)setCloudDb(res.dbStatus)
-      })
-    }
-  },[tab,resultsSubTab])
 
   useEffect(()=>{
     document.documentElement.setAttribute('data-theme',theme)
@@ -131,25 +132,59 @@ export default function App(){
   useEffect(()=>{if(!notice)return;const timer=window.setTimeout(()=>setNotice(''),5000);return ()=>window.clearTimeout(timer)},[notice])
   useEffect(()=>registerMissionTools(()=>stateRef.current,s=>flushSync(()=>setState(s))),[])
 
+  function closeSidebar(){
+    if(sidebarRef.current?.contains(document.activeElement)) sidebarToggle.current?.focus()
+    setSidebarOpen(false)
+  }
+
+  function closeOverlay(name: string, close: () => void){
+    const toggle = document.getElementById('toggle-' + name)
+    if (toggle?.getClientRects().length) toggle.focus()
+    else sidebarToggle.current?.focus()
+    close()
+  }
+
   function configure(patch:Partial<Config>){
+    setControlError('')
     const next={...config,...patch}
     if(next.origin===next.destination){setNotice('Departure and destination must be different.');return}
-    setConfig(next);setRunning(false);setState(createSimulation(next));setTrials([])
+    try { setConfig(next);setRunning(false);setState(createSimulation(next));setTrials([]) }
+    catch (error) { setControlError(error instanceof Error ? error.message : 'Unable to apply mission settings.') }
     if(patch.destination)setSelected(patch.destination)
   }
-  function reset(){setRunning(false);setState(createSimulation(config));setNotice('Scenario reset. All hypothetical pads start open.')}
+  function reset(){
+    try { setControlError(''); setRunning(false);setState(createSimulation(config));setNotice('Scenario reset. All hypothetical pads start open.') }
+    catch (error) { setControlError(error instanceof Error ? error.message : 'Unable to reset this scenario.') }
+  }
   function play(){
     if(running){setRunning(false);return}
-    if(isMobile && sidebarOpen) setSidebarOpen(false)
-    if(state.status==='ready'){setState(startSimulation(state));setRunning(true)}
-    else if(active)setRunning(true)
+    if(isMobile && sidebarOpen) closeSidebar()
+    try {
+      setControlError('')
+      if(state.status==='ready'){setState(startSimulation(state));setRunning(true)}
+      else if(active)setRunning(true)
+    } catch (error) { setRunning(false); setControlError(error instanceof Error ? error.message : 'Unable to start this mission.') }
   }
   function exportRun(){
     const body={project:'GaganSetu',version:'0.1.0',dataType:'synthetic',model:'fixed speed; distance-based energy; bidirectional corridors; zero turn penalty',config:state.config,outcome:{status:state.status,target:state.target,timeSeconds:state.time,distanceKm:state.distance,energyKwh:state.energy,diverted:state.diverted,failure:state.failure},events:state.events,observations:state.observations,history:state.history,trials:trials.map(t=>({scenario:t.label,config:t.run.config,status:t.run.status,target:t.run.target,distanceKm:t.run.distance,timeSeconds:t.run.time,energyKwh:t.run.energy,diverted:t.run.diverted,updates:t.run.updates,failure:t.run.failure}))}
-    const url=URL.createObjectURL(new Blob([JSON.stringify(body,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='gagansetu-run.json';a.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000);setNotice('Run exported with its parameters and event history.')
+    const url=URL.createObjectURL(new Blob([JSON.stringify({...body,schemaVersion:1},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='gagansetu-run.json';a.click();window.setTimeout(()=>URL.revokeObjectURL(url),1000);setNotice('Run exported with its parameters and event history.')
+  }
+  async function importRun(file: File) {
+    try {
+      if (file.size > MAX_RUN_FILE_BYTES) throw new Error('Choose a run file smaller than 5 MB.')
+      const next = readRunConfig(await file.text())
+      if (hasActiveFlights(stateRef.current)) throw new Error('Reset the active mission before loading settings.')
+      const fresh = createSimulation(next)
+      setConfig(next); setState(fresh); setRunning(false); setTrials([])
+      setSelected(next.destination); setTab('mission'); setControlError('')
+      setNotice('Settings loaded. Select Start to run the scenario from the beginning.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Unable to load mission settings.')
+    }
   }
   async function handleSaveToAtlas(){
     if(savingCloud)return
+    setArchiveError('')
     setSavingCloud(true)
     setNotice('Connecting to MongoDB Atlas to archive mission...')
     const res = await saveMissionToCloud(state)
@@ -163,7 +198,11 @@ export default function App(){
   }
 
   async function handleDeleteCloudRun(id: string){
+    if(deletingCloudId)return
+    setArchiveError('')
+    setDeletingCloudId(id)
     const res = await deleteCloudRun(id)
+    setDeletingCloudId('')
     if(res.ok){
       setCloudRuns(prev=>prev.filter(r=>r._id!==id))
       setNotice('Mission removed from MongoDB Atlas.')
@@ -178,9 +217,9 @@ export default function App(){
   }
 
   return <div className={`app-shell ${sidebarOpen ? '' : 'sidebar-closed'}`}>
-    <aside className={`sidebar ${sidebarOpen ? '' : 'collapsed'}`} aria-expanded={sidebarOpen}>
+    <aside ref={sidebarRef} id="mission-sidebar" className={`sidebar ${sidebarOpen ? '' : 'collapsed'}`} inert={!sidebarOpen}>
       <div className="sidebar-inner">
-        <div className="brand-header"><a href="#" className="brand" aria-label="GaganSetu home" onClick={e=>{e.preventDefault();setTab('mission');if(isMobile)setSidebarOpen(false)}}><span className="brand-icon"><Route size={23}/></span><span>GaganSetu<small>AIR MOBILITY LAB</small></span></a><button className="sidebar-close-btn" title="Collapse control bar" aria-label="Collapse control bar" onClick={()=>setSidebarOpen(false)}><PanelLeftClose size={18}/></button></div>
+        <div className="brand-header"><a href="#" className="brand" aria-label="GaganSetu home" onClick={e=>{e.preventDefault();setTab('mission');if(isMobile)closeSidebar()}}><span className="brand-icon"><Route size={23}/></span><span>GaganSetu<small>AIR MOBILITY LAB</small></span></a><button className="sidebar-close-btn" title="Collapse control bar" aria-label="Collapse control bar" onClick={()=>closeSidebar()}><PanelLeftClose size={18}/></button></div>
 
         {/* GROUP 1: STANDARD SIDEBAR SECTIONS */}
         <details open className="sidebar-mobile-group">
@@ -195,10 +234,10 @@ export default function App(){
                 <span className="sidebar-box-title"><Navigation size={13} className="sidebar-box-icon"/> WORKSPACE</span>
               </div>
               <nav aria-label="Workspace">
-                <button className={tab==='mission'?'nav-item active':'nav-item'} onClick={()=>{setTab('mission');if(isMobile)setSidebarOpen(false)}}>
+                <button className={tab==='mission'?'nav-item active':'nav-item'} onClick={()=>{setTab('mission');if(isMobile)closeSidebar()}}>
                   <Navigation size={17}/> Flight simulation <ChevronRight size={15}/>
                 </button>
-                <button className={tab==='results'?'nav-item active':'nav-item'} onClick={()=>{setTab('results');if(isMobile)setSidebarOpen(false)}}>
+                <button className={tab==='results'?'nav-item active':'nav-item'} onClick={()=>{setTab('results');if(isMobile)closeSidebar()}}>
                   <FlaskConical size={17}/> Scenario results {trials.length>0&&<span className="count">{trials.length}</span>}
                 </button>
               </nav>
@@ -250,6 +289,16 @@ export default function App(){
               <input id="delay" type="range" min="0" max="120" step="5" value={config.notificationDelay} disabled={locked} onChange={e=>configure({notificationDelay:Number(e.target.value)})}/>
 
               {config.scenario==='closure'&&<div className="compact-field"><label htmlFor="closure">Close destination at</label><div><input id="closure" type="number" min="10" max="1800" step="5" value={config.closureAt} disabled={locked} onChange={e=>configure({closureAt:Math.min(1800,Math.max(10,Number(e.target.value)||10))})}/><span>sec</span></div></div>}
+              <div className="compact-field"><label htmlFor="deadline">Mission deadline</label><div><input id="deadline" type="number" min="60" max="3600" step="30" value={config.deadlineSeconds} disabled={locked} onChange={e=>configure({deadlineSeconds:Math.min(3600,Math.max(60,Number(e.target.value)||60))})}/><span>sec</span></div></div>
+              <label className="field-label" htmlFor="update-schedule">Pad status updates</label>
+              <select id="update-schedule" value={config.updateSchedule ?? ''} disabled={locked}
+                onChange={e=>configure({updateSchedule:(e.target.value || undefined) as Config['updateSchedule']})}>
+                <option value="">Closure alerts and regular checks</option>
+                <option value="reactive">Closure alerts only</option>
+                <option value="periodic">Periodic batch checks</option>
+                <option value="oldest-information-first">Oldest report first</option>
+                <option value="deadline-aware">Deadline-aware checks</option>
+              </select>
 
               <div className="range-heading"><label htmlFor="wind">Wind speed</label><strong>{config.windSpeedKmh} km/h</strong></div>
               <input id="wind" type="range" min="0" max="40" step="5" value={config.windSpeedKmh} disabled={locked} onChange={e => configure({ windSpeedKmh: Number(e.target.value) })} />
@@ -296,19 +345,19 @@ export default function App(){
                   <span className="sidebar-box-title"><Activity size={13} className="sidebar-box-icon"/> FLIGHT DECK OVERLAYS</span>
                 </div>
                 <div className="sidebar-hud-grid">
-                  <button type="button" className={`hud-pill-btn ${showMetrics ? 'active' : ''}`} onClick={() => { toggleOverlay('metrics'); if(isMobile) setSidebarOpen(false); }}>
+                  <button aria-pressed={showMetrics} type="button" className={`hud-pill-btn ${showMetrics ? 'active' : ''}`} onClick={() => { toggleOverlay('metrics'); if(isMobile) closeSidebar(); }}>
                     <Activity size={15}/> <span>Metrics HUD</span>
                   </button>
-                  <button type="button" className={`hud-pill-btn ${showControls ? 'active' : ''}`} onClick={() => { toggleOverlay('controls'); if(isMobile) setSidebarOpen(false); }}>
+                  <button aria-pressed={showControls} type="button" className={`hud-pill-btn ${showControls ? 'active' : ''}`} onClick={() => { toggleOverlay('controls'); if(isMobile) closeSidebar(); }}>
                     <Play size={15}/> <span>Playback</span>
                   </button>
-                  <button type="button" className={`hud-pill-btn ${showAltitude ? 'active' : ''}`} onClick={() => { toggleOverlay('altitude'); if(isMobile) setSidebarOpen(false); }}>
+                  <button aria-pressed={showAltitude} type="button" className={`hud-pill-btn ${showAltitude ? 'active' : ''}`} onClick={() => { toggleOverlay('altitude'); if(isMobile) closeSidebar(); }}>
                     <Mountain size={15}/> <span>Altitude 2.5D</span>
                   </button>
-                  <button type="button" className={`hud-pill-btn ${showOptions ? 'active' : ''}`} onClick={() => { toggleOverlay('options'); if(isMobile) setSidebarOpen(false); }}>
+                  <button aria-pressed={showOptions} type="button" className={`hud-pill-btn ${showOptions ? 'active' : ''}`} onClick={() => { toggleOverlay('options'); if(isMobile) closeSidebar(); }}>
                     <SlidersHorizontal size={15}/> <span>Landing Options</span>
                   </button>
-                  <button type="button" className={`hud-pill-btn ${showEvents ? 'active' : ''}`} onClick={() => { toggleOverlay('events'); if(isMobile) setSidebarOpen(false); }}>
+                  <button aria-pressed={showEvents} type="button" className={`hud-pill-btn ${showEvents ? 'active' : ''}`} onClick={() => { toggleOverlay('events'); if(isMobile) closeSidebar(); }}>
                     <Radio size={15}/> <span>Events Log</span>
                   </button>
                   <button type="button" className="hud-pill-btn theme-pill-btn" onClick={() => setTheme(prev => prev === 'light' ? 'dark' : 'light')}>
@@ -331,11 +380,14 @@ export default function App(){
                   <span className={`cloud-pulse-dot ${cloudDb?.status || 'disconnected'}`} />
                 </div>
                 <div className="sidebar-btn-group">
-                  <button type="button" className="button button-primary sidebar-action-btn" onClick={() => { handleSaveToAtlas(); if(isMobile) setSidebarOpen(false); }} disabled={savingCloud} title="Archive this simulation flight to MongoDB Atlas">
+                  <button type="button" className="button button-primary sidebar-action-btn" onClick={() => { handleSaveToAtlas(); if(isMobile) closeSidebar(); }} disabled={savingCloud} title="Archive this simulation flight to MongoDB Atlas">
                     <Cloud size={15}/> <span>{savingCloud ? 'Archiving...' : 'Save to Atlas'}</span>
                   </button>
-                  <button type="button" className="button button-white sidebar-action-btn" onClick={() => { exportRun(); if(isMobile) setSidebarOpen(false); }} title="Export flight data as JSON">
+                  <button type="button" className="button button-white sidebar-action-btn" onClick={() => { exportRun(); if(isMobile) closeSidebar(); }} title="Export flight data as JSON">
                     <Download size={15}/> <span>Export Run JSON</span>
+                  </button>
+                  <button type="button" className="button button-white sidebar-action-btn" disabled={locked} onClick={() => importInput.current?.click()}>
+                    Load Run Settings
                   </button>
                 </div>
               </div>
@@ -347,12 +399,17 @@ export default function App(){
       </div>
     </aside>
     {sidebarOpen && (
-      <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setSidebarOpen(false)} />
+      <div className="sidebar-backdrop" aria-hidden="true" onClick={() => closeSidebar()} />
     )}
+    <input type="file" accept=".json,application/json" ref={importInput} hidden onChange={e => {
+      const file=e.currentTarget.files?.[0]
+      e.currentTarget.value=''
+      if(file) void importRun(file)
+    }}/>
     <main className="workspace">
       <header className="topbar">
         <div className="topbar-left">
-          <button className="icon-button sidebar-toggle-btn" title={sidebarOpen ? 'Collapse control bar' : 'Expand control bar'} aria-label={sidebarOpen ? 'Collapse control bar' : 'Expand control bar'} onClick={() => setSidebarOpen(prev => !prev)}>
+          <button ref={sidebarToggle} aria-expanded={sidebarOpen} aria-controls="mission-sidebar" className="icon-button sidebar-toggle-btn" title={sidebarOpen ? 'Collapse control bar' : 'Expand control bar'} aria-label={sidebarOpen ? 'Collapse control bar' : 'Expand control bar'} onClick={() => setSidebarOpen(prev => !prev)}>
             {sidebarOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
           </button>
           {/* Mobile minimal heading */}
@@ -366,19 +423,19 @@ export default function App(){
 
         {tab === 'mission' && (
           <div className="topbar-panel-symbols desktop-only" aria-label="Toggle GIS overlay panels">
-            <button className={`symbol-btn ${showMetrics ? 'active' : ''}`} title="Toggle Metrics Panel" aria-label="Toggle Metrics Panel" onClick={() => toggleOverlay('metrics')}>
+            <button id="toggle-metrics" aria-pressed={showMetrics} className={`symbol-btn ${showMetrics ? 'active' : ''}`} title="Toggle Metrics Panel" aria-label="Toggle Metrics Panel" onClick={() => toggleOverlay('metrics')}>
               <Activity size={16} />
             </button>
-            <button className={`symbol-btn ${showControls ? 'active' : ''}`} title="Toggle Playback Toolbar" aria-label="Toggle Playback Toolbar" onClick={() => toggleOverlay('controls')}>
+            <button id="toggle-controls" aria-pressed={showControls} className={`symbol-btn ${showControls ? 'active' : ''}`} title="Toggle Playback Toolbar" aria-label="Toggle Playback Toolbar" onClick={() => toggleOverlay('controls')}>
               <Play size={16} />
             </button>
-            <button className={`symbol-btn ${showAltitude ? 'active' : ''}`} title="Toggle Vertical Altitude Profile HUD" aria-label="Toggle Vertical Altitude Profile HUD" onClick={() => toggleOverlay('altitude')}>
+            <button id="toggle-altitude" aria-pressed={showAltitude} className={`symbol-btn ${showAltitude ? 'active' : ''}`} title="Toggle Vertical Altitude Profile HUD" aria-label="Toggle Vertical Altitude Profile HUD" onClick={() => toggleOverlay('altitude')}>
               <Mountain size={16} />
             </button>
-            <button className={`symbol-btn ${showOptions ? 'active' : ''}`} title="Toggle Landing Options Panel" aria-label="Toggle Landing Options Panel" onClick={() => toggleOverlay('options')}>
+            <button id="toggle-options" aria-pressed={showOptions} className={`symbol-btn ${showOptions ? 'active' : ''}`} title="Toggle Landing Options Panel" aria-label="Toggle Landing Options Panel" onClick={() => toggleOverlay('options')}>
               <SlidersHorizontal size={16} />
             </button>
-            <button className={`symbol-btn ${showEvents ? 'active' : ''}`} title="Toggle Mission Events Log" aria-label="Toggle Mission Events Log" onClick={() => toggleOverlay('events')}>
+            <button id="toggle-events" aria-pressed={showEvents} className={`symbol-btn ${showEvents ? 'active' : ''}`} title="Toggle Mission Events Log" aria-label="Toggle Mission Events Log" onClick={() => toggleOverlay('events')}>
               <Radio size={16} />
             </button>
             <div className="symbol-divider" />
@@ -399,6 +456,10 @@ export default function App(){
           </button>
           <button className="button button-white action-btn-compact" onClick={exportRun} title="Export flight data as JSON">
             <Download size={16}/><span className="action-btn-text">Export JSON</span>
+          </button>
+          <button className="button button-white action-btn-compact" disabled={locked}
+            onClick={() => importInput.current?.click()} title="Load Run Settings">
+            <span className="action-btn-text">Load Run Settings</span>
           </button>
         </div>
       </header>
@@ -430,7 +491,7 @@ export default function App(){
                   <div className="gis-status-group">
                     <span className={`status-pill ${state.status==='blocked'||state.status==='infeasible'?'error':state.diverted?'amber':''}`}><span/>{statusLabel(state)}</span>
                     <span className="aircraft-id">{config.fleetMode ? 'FLEET ACTIVE' : 'GS-01'}</span>
-                    <button className="panel-close-btn" title="Close metrics panel" onClick={() => setShowMetrics(false)}><X size={14}/></button>
+                    <button className="panel-close-btn" title="Close metrics panel" onClick={() => closeOverlay('metrics', () => setShowMetrics(false))}><X size={14}/></button>
                   </div>
                 </div>
                 <div className="gis-metrics-bar">
@@ -470,7 +531,7 @@ export default function App(){
                 </div>
                 <div className="toolbar-divider"/>
                 <div className="playback-mini">
-                  <button className="button button-primary button-sm" onClick={play} disabled={state.status!=='ready'&&!active}>
+                  <button className="button button-primary button-sm" onClick={play} disabled={state.status!=='ready'&&!active} aria-label={running?'Pause mission':active?'Resume mission':'Start mission'}>
                     {running?<Pause size={15}/>:<Play size={15}/>} {running?'Pause':active?'Resume':'Start'}
                   </button>
                   <button className="icon-button icon-button-sm" title="Reset scenario" onClick={reset}><RotateCcw size={15}/></button>
@@ -481,12 +542,13 @@ export default function App(){
                     <option value={60}>60×</option>
                   </select>
                 </div>
+                {controlError && <p className="control-error" role="alert">{controlError}</p>}
                 <div className="toolbar-divider"/>
                 <div className="map-toggle" aria-label="Map view">
                   <button title="Geographic map" className={!schematic?'selected':''} onClick={()=>setSchematic(false)}><MapIcon size={15}/></button>
                   <button title="Offline corridor view" className={schematic?'selected':''} onClick={()=>setSchematic(true)}><Network size={15}/></button>
                 </div>
-                <button className="panel-close-btn" title="Close toolbar" onClick={() => setShowControls(false)}><X size={14}/></button>
+                <button className="panel-close-btn" title="Close toolbar" onClick={() => closeOverlay('controls', () => setShowControls(false))}><X size={14}/></button>
               </div>
             )}
 
@@ -499,7 +561,7 @@ export default function App(){
                     <h2>Landing options</h2>
                     <div className="heading-right">
                       <span className="small-count">{viable.length} feasible</span>
-                      <button className="panel-close-btn" title="Close panel" onClick={() => setShowOptions(false)}><X size={14}/></button>
+                      <button className="panel-close-btn" title="Close panel" onClick={() => closeOverlay('options', () => setShowOptions(false))}><X size={14}/></button>
                     </div>
                   </div>
                   <p className="panel-subtitle">Ranked by corridor distance.</p>
@@ -537,7 +599,7 @@ export default function App(){
                     <h2><Radio size={15}/> Mission events</h2>
                     <div className="heading-right">
                       <span className="secondary">{state.updates} status deliveries</span>
-                      <button className="panel-close-btn" title="Close log" onClick={() => setShowEvents(false)}><X size={14}/></button>
+                      <button className="panel-close-btn" title="Close log" onClick={() => closeOverlay('events', () => setShowEvents(false))}><X size={14}/></button>
                     </div>
                   </div>
                   <div className="event-list" aria-live="polite">
@@ -562,7 +624,7 @@ export default function App(){
                     <h2><Mountain size={15}/> Vertical flight profile (2.5D)</h2>
                     <div className="heading-right">
                       <span className="small-count">{state.altitudeMeters}m AGL</span>
-                      <button className="panel-close-btn" title="Close altitude profile" onClick={() => setShowAltitude(false)}><X size={14}/></button>
+                      <button className="panel-close-btn" title="Close altitude profile" onClick={() => closeOverlay('altitude', () => setShowAltitude(false))}><X size={14}/></button>
                     </div>
                   </div>
                   <div className="altitude-body">
@@ -657,7 +719,7 @@ export default function App(){
                       <thead><tr><th>Scenario</th><th>Outcome</th><th>Landing pad</th><th>Duration</th><th>Distance</th><th>Energy left</th></tr></thead>
                       <tbody>{trials.map(t=><tr key={t.label}><td>{t.label}</td><td><span className={`result-tag ${t.run.status==='landed'?'good':'bad'}`}>{t.run.status==='landed'?(t.run.diverted?'Diverted & landed':'Landed'):'Infeasible / stopped'}</span></td><td>{t.run.status==='landed'?padById(t.run.target).name:'—'}</td><td>{formatTime(t.run.time)}</td><td>{t.run.distance.toFixed(1)} km</td><td>{t.run.energy.toFixed(1)} kWh</td></tr>)}</tbody>
                     </table>
-                    <p className="results-note">Computed outcomes for this synthetic model. Equal outcomes are valid; delay does not necessarily change the result. This version does not compare a deadline-aware algorithm.</p>
+                    <p className="results-note">Computed outcomes for this synthetic model. Equal outcomes are valid; delay does not necessarily change the result. Deadline-aware behavior is configured in the mission model and evaluated by the reproducible experiment runner.</p>
                   </div>
                 ) : (
                   <div className="empty-results">
@@ -683,12 +745,22 @@ export default function App(){
                     <button className="button button-white button-sm" onClick={loadCloudRuns} disabled={cloudLoading}>
                       <RotateCcw size={14} className={cloudLoading ? 'spin' : ''}/> Refresh
                     </button>
-                    <button className="button button-primary button-sm" onClick={handleSaveToAtlas} disabled={savingCloud}>
-                      <Cloud size={14}/> Save Current Flight
+                    <button className="button button-primary button-sm" onClick={handleSaveToAtlas} disabled={savingCloud || state.status === 'ready'}>
+                      <Cloud size={14}/> {savingCloud ? 'Saving…' : 'Save Current Flight'}
                     </button>
                   </div>
                 </div>
 
+                <form className="results-heading" onSubmit={event => {
+                  event.preventDefault()
+                  setArchiveToken(archiveCredential)
+                  setArchiveCredential('')
+                  loadCloudRuns()
+                }}>
+                  <label>Team archive token <input type="password" value={archiveCredential} onChange={event => setArchiveCredential(event.target.value)} required /></label>
+                  <button className="button button-white" type="submit" disabled={cloudLoading}>Unlock archive</button>
+                </form>
+                {archiveError && <p role="status">{archiveError}</p>}
                 {cloudDb?.status === 'unconfigured' && (
                   <div className="atlas-setup-banner">
                     <Database size={22}/>
@@ -732,9 +804,11 @@ export default function App(){
                               <button
                                 className="icon-button icon-button-sm delete-btn"
                                 title="Delete from MongoDB Atlas"
+                                aria-label={`Delete ${r.title} from MongoDB Atlas`}
+                                disabled={deletingCloudId === r._id || Boolean(deletingCloudId)}
                                 onClick={() => handleDeleteCloudRun(r._id)}
                               >
-                                <Trash2 size={14}/>
+                                {deletingCloudId === r._id ? <span aria-hidden="true">…</span> : <Trash2 size={14}/>} 
                               </button>
                             </td>
                           </tr>

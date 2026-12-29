@@ -1,6 +1,7 @@
 import mongoose, { Schema, Document } from 'mongoose'
 
 export interface IMissionRun extends Document {
+  schemaVersion: number
   title?: string
   createdAt: Date
   config: {
@@ -8,11 +9,18 @@ export interface IMissionRun extends Document {
     destination: string
     scenario: 'normal' | 'closure'
     initialBattery: number
+    capacityKwh: number
     speedKmh: number
+    cruiseKwhPerKm: number
+    takeoffKwh: number
+    landingKwh: number
+    reserveKwh: number
     windSpeedKmh: number
     windDirectionDeg: number
     notificationDelay: number
     closureAt: number
+    deadlineSeconds: number
+    updateSchedule?: string
     fleetMode: boolean
   }
   outcome: {
@@ -54,6 +62,7 @@ export interface IMissionRun extends Document {
 
 const MissionRunSchema: Schema = new Schema(
   {
+    schemaVersion: { type: Number, required: true, default: 1, min: 1 },
     title: { type: String, trim: true, default: 'Simulated UAM Mission' },
     createdAt: { type: Date, default: Date.now, index: true },
     config: {
@@ -61,11 +70,18 @@ const MissionRunSchema: Schema = new Schema(
       destination: { type: String, required: true },
       scenario: { type: String, enum: ['normal', 'closure'], default: 'closure' },
       initialBattery: { type: Number, required: true },
+      capacityKwh: { type: Number, required: true },
       speedKmh: { type: Number, default: 120 },
+      cruiseKwhPerKm: { type: Number, required: true },
+      takeoffKwh: { type: Number, required: true },
+      landingKwh: { type: Number, required: true },
+      reserveKwh: { type: Number, required: true },
       windSpeedKmh: { type: Number, default: 15 },
       windDirectionDeg: { type: Number, default: 90 },
       notificationDelay: { type: Number, default: 0 },
       closureAt: { type: Number, default: 135 },
+      deadlineSeconds: { type: Number, default: 600 },
+      updateSchedule: { type: String, enum: ['reactive', 'periodic', 'oldest-information-first', 'deadline-aware'] },
       fleetMode: { type: Boolean, default: false },
     },
     outcome: {

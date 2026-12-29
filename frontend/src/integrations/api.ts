@@ -16,6 +16,7 @@ export interface CloudHealthResponse {
 
 export interface SavedCloudRun {
   _id: string
+  schemaVersion: number
   title: string
   createdAt: string
   config: {
@@ -23,11 +24,18 @@ export interface SavedCloudRun {
     destination: string
     scenario: string
     initialBattery: number
+    capacityKwh: number
     speedKmh: number
+    cruiseKwhPerKm: number
+    takeoffKwh: number
+    landingKwh: number
+    reserveKwh: number
     windSpeedKmh: number
     windDirectionDeg: number
     notificationDelay: number
     closureAt: number
+    deadlineSeconds: number
+    updateSchedule?: string
     fleetMode: boolean
   }
   outcome: {
@@ -63,6 +71,17 @@ export interface SavedCloudRun {
 }
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+let archiveToken = ''
+
+export function setArchiveToken(token: string) {
+  archiveToken = token.trim()
+}
+
+function archiveFetch(path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers)
+  if (archiveToken) headers.set('Authorization', `Bearer ${archiveToken}`)
+  return fetch(`${API_BASE}${path}`, { ...init, headers })
+}
 
 export async function fetchHealth(): Promise<CloudHealthResponse | null> {
   try {
@@ -80,7 +99,7 @@ export async function saveMissionToCloud(
 ): Promise<{ ok: boolean; run?: SavedCloudRun; error?: string }> {
   try {
     const payload = {
-      title: title || `Flight: ${state.config.origin} ? ${state.target || state.config.destination} (${state.status})`,
+      title: title || `Flight: ${state.config.origin} → ${state.target || state.config.destination} (${state.status})`,
       config: state.config,
       outcome: {
         status: state.status,
@@ -108,7 +127,7 @@ export async function saveMissionToCloud(
         : [],
     }
 
-    const res = await fetch(`${API_BASE}/api/runs`, {
+    const res = await archiveFetch('/api/runs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -132,7 +151,7 @@ export async function fetchCloudRuns(): Promise<{
   error?: string
 }> {
   try {
-    const res = await fetch(`${API_BASE}/api/runs`)
+    const res = await archiveFetch('/api/runs')
     const data = await res.json()
     if (!res.ok) return { ok: false, runs: [], error: data.error || 'Failed to fetch cloud runs.' }
     return { ok: true, runs: data.runs || [], dbStatus: data.dbStatus }
@@ -144,7 +163,7 @@ export async function fetchCloudRuns(): Promise<{
 
 export async function deleteCloudRun(id: string): Promise<{ ok: boolean; error?: string }> {
   try {
-    const res = await fetch(`${API_BASE}/api/runs/${id}`, { method: 'DELETE' })
+    const res = await archiveFetch(`/api/runs/${encodeURIComponent(id)}`, { method: 'DELETE' })
     const data = await res.json()
     if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Failed to delete.' }
     return { ok: true }

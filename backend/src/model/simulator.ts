@@ -1,18 +1,21 @@
 import { PADS, padById, distanceKm, shortestRoute, bearingDegrees, windAdjustment } from './network'
 import type { Point } from './network'
+import { decideDeadlineAction } from './deadlinePolicy'
 
 export type PadStatus = 'open' | 'closed'
+export type UpdateSchedule = 'reactive' | 'periodic' | 'oldest-information-first' | 'deadline-aware'
 export type Scenario = 'normal' | 'closure'
 export type Config = {
+  updateSchedule?: UpdateSchedule
   origin: string; destination: string; initialBattery: number; capacityKwh: number
   speedKmh: number; cruiseKwhPerKm: number; takeoffKwh: number; landingKwh: number
-  reserveKwh: number; notificationDelay: number; closureAt: number; scenario: Scenario
+  reserveKwh: number; notificationDelay: number; closureAt: number; deadlineSeconds: number; scenario: Scenario
   windSpeedKmh: number; windDirectionDeg: number; fleetMode: boolean
 }
 export const DEFAULT_CONFIG: Config = {
   origin: 'P01', destination: 'P07', initialBattery: 85, capacityKwh: 38,
   speedKmh: 120, cruiseKwhPerKm: 1, takeoffKwh: 1.5, landingKwh: 1.5,
-  reserveKwh: 5, notificationDelay: 0, closureAt: 135, scenario: 'closure',
+  reserveKwh: 5, notificationDelay: 0, closureAt: 135, deadlineSeconds: 600, scenario: 'closure',
   windSpeedKmh: 15, windDirectionDeg: 90, fleetMode: false,
 }
 export type Observation = { status: PadStatus; observedAt: number; receivedAt: number }
@@ -28,9 +31,12 @@ type Flight = {
 export type FleetVehicle = Flight & { id: string; callsign: string; color: string; origin: string; destination: string }
 export type PnrInfo = { distanceKm: number; position: Point; isPast: boolean; marginAtPnr: number }
 export type SimState = Flight & {
+  updateSchedule?: UpdateSchedule
+  enforceLandingDeadline?: boolean
   config: Config; time: number; closureDone: boolean; actual: Record<string, PadStatus>
   observations: Record<string, Observation>; pending: Message[]; events: Event[]
   updates: number; nextHeartbeat: number; pnr: PnrInfo | null
+  statusChecksRequested: number
   fleet: FleetVehicle[]; padReservations: Record<string, string[]>
 }
 export type Alternative = {
@@ -41,11 +47,13 @@ const EPS = 1e-8
 const PRIMARY = 'GS-01'
 
 export function validateConfig(c: Config): void {
+  if (c.updateSchedule !== undefined && !['reactive', 'periodic', 'oldest-information-first', 'deadline-aware'].includes(c.updateSchedule))
+    throw new Error('Unknown status update schedule.')
   padById(c.origin); padById(c.destination)
   if (c.origin === c.destination) throw new Error('Choose different departure and destination pads.')
   if (!['normal', 'closure'].includes(c.scenario)) throw new Error('Unknown scenario.')
   for (const key of ['initialBattery', 'capacityKwh', 'speedKmh', 'cruiseKwhPerKm', 'takeoffKwh',
-    'landingKwh', 'reserveKwh', 'notificationDelay', 'closureAt', 'windSpeedKmh', 'windDirectionDeg'] as const) {
+    'landingKwh', 'reserveKwh', 'notificationDelay', 'closureAt', 'deadlineSeconds', 'windSpeedKmh', 'windDirectionDeg'] as const) {
     if (!Number.isFinite(c[key]) || c[key] < 0) throw new Error('Invalid ' + key + '.')
   }
   if (c.initialBattery > 100 || c.capacityKwh === 0 || c.speedKmh === 0 || c.cruiseKwhPerKm === 0)
@@ -68,13 +76,14 @@ function legStart(f: Pick<Flight, 'position' | 'edge'>, next: string): Point {
   return f.position
 }
 function routeCost(c: Config, position: Point, path: string[], edge: Flight['edge'] = null) {
-  let energy = 0, distance = 0, from = position
+  let energy = 0, distance = 0, seconds = 0, from = position
   for (const [i, id] of path.entries()) {
     const to = padById(id), d = distanceKm(from, to)
     const effect = legWind(c, i === 0 ? legStart({ position, edge }, id) : from, to)
+    seconds += 3600 * d / effect.groundSpeedKmh
     distance += d; energy += d * effect.effectiveBurnPerKm; from = to
   }
-  return { energy, distance }
+  return { energy, distance, seconds }
 }
 function makeFlight(c: Config, origin: string, destination: string, battery: number): Flight {
   const start = padById(origin), route = shortestRoute(origin, destination)
@@ -134,7 +143,10 @@ function flightAlternatives(s: SimState, f: Flight, destination: string, include
   }).sort((a, b) => Number(b.feasible) - Number(a.feasible) || a.distance - b.distance)
 }
 export function alternatives(s: SimState, includeDestination = false): Alternative[] {
-  return flightAlternatives(s, s, s.config.destination, includeDestination)
+  return flightAlternatives(s, s, s.config.destination, includeDestination).map((option) => ({
+    ...option,
+    feasible: option.feasible && slotAvailable(s, option.id, PRIMARY),
+  }))
 }
 export function calculatePnr(s: SimState): PnrInfo | null {
   if (!['ready', 'flying'].includes(s.status)) return null
@@ -175,7 +187,11 @@ export function createSimulation(config: Config = DEFAULT_CONFIG): SimState {
     ...makeFlight(c, c.origin, c.destination, c.initialBattery), config: c, time: 0, closureDone: false,
     actual: Object.fromEntries(PADS.map(p => [p.id, 'open'])),
     observations: Object.fromEntries(PADS.map(p => [p.id, { status: 'open', observedAt: 0, receivedAt: 0 }])),
-    pending: [], events: [], updates: 0, nextHeartbeat: 10, pnr: null,
+    updateSchedule: c.updateSchedule,
+    pending: [], events: [], updates: 0, statusChecksRequested: 0,
+    nextHeartbeat: c.updateSchedule === 'reactive' ? Infinity
+      : c.updateSchedule === 'periodic' ? 10 * PADS.length : c.updateSchedule === 'deadline-aware' ? 5 : 10,
+    pnr: null,
     fleet: createFleetVehicles(c), padReservations: Object.fromEntries(PADS.map(p => [p.id, []])),
   }
   s.pnr = calculatePnr(s)
@@ -223,10 +239,33 @@ function block(s: SimState, f: Flight, id: string, message: string) {
 }
 function reconsider(s: SimState, f: Flight, id: string, destination: string): boolean {
   const options = flightAlternatives(s, f, destination, true)
-  if (options.some(p => p.id === f.target && p.feasible) && slotAvailable(s, f.target, id)) {
+    .map(option => ({ ...option,
+      feasible: option.feasible && slotAvailable(s, option.id, id),
+      eta: Number.isFinite(option.distance) ? routeCost(s.config, f.position, option.path, f.edge).seconds : Infinity }))
+  const current = options.find(p => p.id === f.target)
+  const currentEta = routeCost(s.config, f.position, f.remaining, f.edge).seconds
+  const enforceDeadline = s.enforceLandingDeadline ?? (!s.updateSchedule || s.updateSchedule === 'deadline-aware')
+  const deadline = decideDeadlineAction({ nowSeconds: s.time,
+    deadlineSeconds: enforceDeadline ? s.config.deadlineSeconds : Infinity,
+    currentTarget: f.target, currentTargetEtaSeconds: currentEta,
+    currentTargetMarginKwh: current?.margin ?? -Infinity,
+    candidates: options.map(p => ({ id: p.id, reportedStatus: p.reportedStatus, observationAgeSeconds: p.age,
+      etaSeconds: p.id === f.target ? currentEta : p.eta, energyMarginKwh: p.margin, feasible: p.feasible })) })
+  if (deadline.action === 'abort') { block(s, f, id, deadline.reason); return true }
+  if (deadline.action === 'refresh' && s.updateSchedule === 'deadline-aware' && enforceDeadline &&
+      current && s.time + s.config.notificationDelay < s.config.deadlineSeconds &&
+      currentEta > s.config.notificationDelay + EPS &&
+      !s.pending.some(message => message.pad === current.id) &&
+      s.observations[current.id].receivedAt < s.time - EPS) {
+    samplePad(s, current.id)
+    event(s, 'info', id + ': Requested a fresh status report for ' + padById(current.id).name + '.')
+  }
+  if (deadline.action !== 'divert' && current?.feasible) {
     reserve(s, f.target, id); return false
   }
-  const next = options.find(p => p.feasible && slotAvailable(s, p.id, id))
+  const next = deadline.action === 'divert'
+    ? options.find(p => p.id === deadline.target && p.feasible)
+    : options.find(p => p.feasible && (!enforceDeadline || s.time + p.eta <= s.config.deadlineSeconds))
   if (!next) {
     block(s, f, id, 'No landing pad is feasible under the received information, energy model and available slots.')
     return true
@@ -253,7 +292,8 @@ function setStatus(s: SimState, id: string, status: PadStatus) {
   if (status !== 'open' && status !== 'closed') throw new Error('Invalid pad status.')
   if (s.actual[id] === status) return
   s.actual[id] = status
-  s.pending.push({ pad: id, status, observedAt: s.time, deliverAt: s.time + s.config.notificationDelay })
+  if (!s.updateSchedule || s.updateSchedule === 'reactive')
+    s.pending.push({ pad: id, status, observedAt: s.time, deliverAt: s.time + s.config.notificationDelay })
   event(s, 'warning', 'Scenario: ' + padById(id).name + ' ' + status + '. Notification delay: ' + s.config.notificationDelay + 's.')
 }
 function receive(s: SimState): boolean {
@@ -269,13 +309,28 @@ function receive(s: SimState): boolean {
   }
   return changed
 }
+function samplePad(s: SimState, id: string) {
+  s.statusChecksRequested++
+  s.pending.push({ pad: id, status: s.actual[id], observedAt: s.time, deliverAt: s.time + s.config.notificationDelay })
+}
 function scheduled(s: SimState): boolean {
   if (s.config.scenario === 'closure' && !s.closureDone && s.time >= s.config.closureAt - EPS) {
     s.closureDone = true; setStatus(s, s.config.destination, 'closed')
   }
   while (s.time >= s.nextHeartbeat - EPS) {
-    for (const p of PADS) s.pending.push({ pad: p.id, status: s.actual[p.id], observedAt: s.time, deliverAt: s.time + s.config.notificationDelay })
-    s.nextHeartbeat += 10
+    let ids = PADS.map(p => p.id)
+    if (s.updateSchedule === 'oldest-information-first') {
+        const lastSample = (id: string) => Math.max(s.observations[id].observedAt,
+          ...s.pending.filter(message => message.pad === id).map(message => message.observedAt))
+        ids.sort((a, b) => lastSample(a) - lastSample(b) || a.localeCompare(b))
+      ids = ids.slice(0, 1)
+    } else if (s.updateSchedule === 'deadline-aware') {
+      const eta = routeCost(s.config, s.position, s.remaining, s.edge).seconds
+      const slack = s.config.deadlineSeconds - s.time - eta - s.config.notificationDelay
+      ids = eta <= 40 + s.config.notificationDelay || slack <= 60 ? [s.target] : []
+    }
+    for (const id of ids) samplePad(s, id)
+    s.nextHeartbeat += s.updateSchedule === 'deadline-aware' ? 5 : s.updateSchedule === 'periodic' ? 10 * PADS.length : 10
   }
   return receive(s)
 }
@@ -369,8 +424,10 @@ export function advanceSimulation(state: SimState, seconds: number): SimState {
   syncPrimary(s)
   return s
 }
-export function runToCompletion(config: Config): SimState {
-  let s = startSimulation(createSimulation(config))
+export function runToCompletion(config: Config, updateSchedule?: UpdateSchedule, enforceLandingDeadline?: boolean): SimState {
+  const initial = createSimulation(updateSchedule === undefined ? config : { ...config, updateSchedule })
+  initial.enforceLandingDeadline = enforceLandingDeadline
+  let s = startSimulation(initial)
   while (hasActiveFlights(s) && s.time < 3600 - EPS) s = advanceSimulation(s, Math.min(10, 3600 - s.time))
   if (hasActiveFlights(s)) {
     s = clone(s)
