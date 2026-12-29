@@ -306,6 +306,7 @@
 :root .gis-overlay-top-left { grid-row: 1; }
 :root .gis-overlay-toolbar { grid-row: 2; align-self: start; }
 :root .gis-overlay-altitude { grid-row: 3; align-self: end; }
+:root :is(.gis-overlay-toolbar, .gis-overlay-altitude) { transform: none; }
 :root .gis-overlay-bottom-left { grid-row: 4; }
 :root .gis-overlay-fleet-strip { grid-row: 5; padding: 12px; }
 :root .failure-toast { grid-row: 6; font-size: 14px; }
